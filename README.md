@@ -56,7 +56,7 @@ O registro no ValidaDoc é obrigatório: sem usuário e senha a última assinatu
 Regras do ValidaDoc:
 
 - O documento é registrado em nome do **último assinante**, que por isso precisa ser uma pessoa com nº USP, logada com a Senha Única (veja [Regra do último assinante](#regra-do-último-assinante)).
-- O registro usa o `wsuserid` da Senha Única da pessoa logada, enviado como `Authorization: Bearer`. A [uspdev/senhaunica-socialite](https://github.com/uspdev/senhaunica-socialite) **4.5.15 ou superior** grava esse valor na sessão (`oauth_wsuserid`) no login. Use essa versão ou mais nova (`composer require uspdev/senhaunica-socialite:^4.5.15`). Em outro tipo de login, coloque o token na sessão, na chave `oauth_wsuserid`, ou informe de onde lê-lo:
+- O registro usa o `wsuserid` da Senha Única da pessoa logada, enviado como `Authorization: Bearer`. A [uspdev/senhaunica-socialite](https://github.com/uspdev/senhaunica-socialite) **4.5.15 ou superior** grava esse valor na sessão (`oauth_wsuserid`) no login. Ela já é dependência desta biblioteca (`^4.5.15`). Em outro tipo de login, coloque o token na sessão, na chave `oauth_wsuserid`, ou informe de onde lê-lo:
 
   ```php
   // AppServiceProvider::boot()

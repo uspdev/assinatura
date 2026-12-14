@@ -14,27 +14,37 @@
         </form>
 
         @if ($resultado)
-            @if ($assinatura)
-                <div class="alert alert-success">
-                    Documento autêntico: é <b>{{ $assinatura->arquivo->original_name }}</b>, com a assinatura
-                    concluída por {{ $assinatura->nome }} em {{ $assinatura->data_assinatura->format('d/m/Y H:i') }}.
-                </div>
-                @include('assinatura::partials.assinantes', ['arquivo' => $assinatura->arquivo])
-            @else
-                <div class="alert alert-danger">Este arquivo não corresponde a nenhum documento assinado neste sistema (SHA-256 {{ $hash }}).</div>
-            @endif
-
+            @php
+                $codigoUsp = $validadoc->codigoValidacao ?? $assinatura?->arquivo?->codigo_validacao_usp;
+                $urlValidadoc = $codigoUsp ? \Uspdev\Assinatura\Service\ValidaDoc::urlPortal($codigoUsp) : null;
+            @endphp
             @if ($validadoc)
-                <div class="alert alert-info mt-3">
-                    <b>ValidaDoc USP:</b> documento {{ $validadoc->situacaoValidacao ?? '' }}
-                    @if (!empty($validadoc->codigoValidacao))
-                        — <a href="{{ \Uspdev\Assinatura\Service\ValidaDoc::urlPortal($validadoc->codigoValidacao) }}" target="_blank">{{ $validadoc->codigoValidacao }}</a>
-                    @endif
-                    @if (!empty($validadoc->nomeUnidade)) — {{ $validadoc->nomeUnidade }} @endif
-                    @if (!empty($validadoc->nomePessoaCadastro)) — registrado por {{ $validadoc->nomePessoaCadastro }} em {{ $validadoc->dataValidacao ?? '' }} @endif
+                <div class="alert alert-success border-success d-flex align-items-center" id="documento-valido" role="alert">
+                    <span style="font-size: 2.5rem; line-height: 1" class="mr-3">&#10004;</span>
+                    <div>
+                        <h4 class="alert-heading mb-1">Documento válido</h4>
+                        <div>Documento {{ $validadoc->situacaoValidacao ?? 'válido' }} no ValidaDoc da USP
+                            @if (!empty($validadoc->nomeUnidade)) — {{ $validadoc->nomeUnidade }}@endif
+                            @if (!empty($validadoc->nomePessoaCadastro)), registrado por {{ $validadoc->nomePessoaCadastro }} em {{ $validadoc->dataValidacao ?? '' }}@endif.</div>
+                        @if ($urlValidadoc)
+                            <div class="mt-2">Verificação no ValidaDoc da USP:
+                                <a href="{{ $urlValidadoc }}" target="_blank" class="alert-link" id="link-validadoc">{{ $urlValidadoc }}</a></div>
+                        @endif
+                    </div>
                 </div>
-            @elseif ($erroValidadoc)
-                <div class="alert alert-warning mt-3">{{ $erroValidadoc }}</div>
+            @elseif ($assinatura)
+                <div class="alert alert-warning">
+                    Documento assinado neste sistema, mas não foi possível confirmar no ValidaDoc{{ $erroValidadoc ? ': ' . $erroValidadoc : '.' }}
+                    @if ($urlValidadoc)
+                        <div class="mt-2">Verificação no ValidaDoc da USP:
+                            <a href="{{ $urlValidadoc }}" target="_blank" class="alert-link">{{ $urlValidadoc }}</a></div>
+                    @endif
+                </div>
+            @else
+                <div class="alert alert-danger">
+                    Este arquivo não corresponde a nenhum documento assinado (SHA-256 {{ $hash }}).
+                    @if ($erroValidadoc)<div class="mt-2">{{ $erroValidadoc }}</div>@endif
+                </div>
             @endif
         @endif
     </div>

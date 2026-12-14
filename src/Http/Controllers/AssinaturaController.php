@@ -267,6 +267,12 @@ class AssinaturaController extends Controller
         $erroValidadoc = null;
         if (ValidaDoc::habilitado()) {
             try {
+                // O PDF final tem o link do ValidaDoc, acrescentado depois do registro:
+                // o que foi registrado no ValidaDoc é path_arquivo_validado.
+                $arquivo = $assinatura?->arquivo;
+                if ($arquivo && $arquivo->path_arquivo_validado && \Uspdev\Assinatura\Service\Assinatura::disco()->exists($arquivo->path_arquivo_validado)) {
+                    $conteudo = \Uspdev\Assinatura\Service\Assinatura::disco()->get($arquivo->path_arquivo_validado);
+                }
                 $validadoc = ValidaDoc::verificar($conteudo, $request->file('arquivo')->getClientOriginalName());
             } catch (AssinaturaException $e) {
                 $erroValidadoc = $e->getMessage();
