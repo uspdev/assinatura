@@ -18,9 +18,9 @@
     <tr>
         <td>Arquivo</td>
     </tr>
-    @foreach ($assinaturas as $assinatura) 
+    @foreach ($assinaturas as $assinatura)
     <tr>
-        <td><a href="{{ route('assinatura.arquivo.assinado',['idArquivo'=>$assinatura->arquivo_id]) }}" target="_blank">{{ $assinatura->arquivos->first()->original_name }}</a></td>
+        <td><a href="{{ route('assinatura.arquivo.assinado',['idArquivo'=>$assinatura->arquivo_id]) }}" target="_blank">{{ $assinatura->arquivo->original_name }}</a></td>
     </tr>
     @endforeach
 </table>

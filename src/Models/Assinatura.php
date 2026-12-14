@@ -16,7 +16,7 @@ class Assinatura extends Model
     /**
      * Consultar Grupo de assinantes
      */
-    public function arquivos()
+    public function arquivo()
     {
         //return $this->belongsTo(Tenant::class'foreign_key', 'owner_key');
         return $this->belongsTo(Arquivo::class,'arquivo_id','id');

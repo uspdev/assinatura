@@ -19,6 +19,11 @@ class CreateArquivosTable extends Migration
             $table->tinyText('path_arquivo');
             $table->tinyText('original_name');
             $table->tinyText('checksum');
+            $table->tinyText('checksum_doc_valido')->nullable();
+            $table->date('data_validacao')->nullable();
+            $table->bigInteger('codpes_validador')->nullable();
+            $table->string('codigo_validacao_usp',50)->nullable();
+            $table->tinyText('path_arquivo_validado')->nullable();
         });
     }
 
@@ -29,6 +34,8 @@ class CreateArquivosTable extends Migration
      */
     public function down()
     {
+        Schema::disableForeignKeyConstraints();
         Schema::dropIfExists('arquivos');
+        Schema::enableForeignKeyConstraints();
     }
 }

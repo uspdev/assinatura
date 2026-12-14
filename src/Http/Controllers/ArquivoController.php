@@ -12,11 +12,14 @@ class ArquivoController extends Controller
     /**
      * Método para download do arquivo
      */
-    public function show($id) {
-
+    public function show($id) 
+    {
         $arquivo = Arquivo::find($id);
-        Storage::download(config('assinatura.localArquivo')."/".$arquivo->path_arquivo);
-
+        if (Storage::fileExists($arquivo->path_arquivo))
+        {
+            return Storage::download($arquivo->path_arquivo);
+        } else {
+            return Storage::download(config('localArquivo').'/'.$arquivo->path_arquivo);
+        }   
     }
-    
 }

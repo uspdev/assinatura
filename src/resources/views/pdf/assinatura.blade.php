@@ -1,2 +1,3 @@
-<p>Este documento foi assinado de forma eletrônica e sua autenticidade pode ser verificada através do código {{ $codigo_validacao }} no seguinte link: 
-    <a href=''></a> {{ env('APP_URL') }} </p>
+<p>Este documento foi assinado de forma eletrônica e sua autenticidade pode ser verificada no seguinte link:
+    <a href='{{config('app.url').'/assinatura/validar'}}'>{{config('app.url').'/assinatura/validar'}}</a>
+</p>

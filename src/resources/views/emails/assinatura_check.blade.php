@@ -3,7 +3,7 @@
 
 {{ $mensagem }}
 
-@component('mail::button', ['url' => env('APP_URL') ])
+@component('mail::button', ['url' => env('APP_URL')."/assinatura/pendente/".$assinatura->email ])
 Confirmar Assinatura
 @endcomponent
 
