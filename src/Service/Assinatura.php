@@ -2,462 +2,293 @@
 
 namespace Uspdev\Assinatura\Service;
 
-use Uspdev\Assinatura\Models\Assinatura as AssinaturaModel;
-use Uspdev\Assinatura\Models\Arquivo;
-use Uspdev\Replicado\Pessoa;
-
 use Barryvdh\DomPDF\Facade\Pdf;
-use Webklex\PDFMerger\Facades\PDFMergerFacade as PDFMerger;
-
-use Illuminate\Http\File;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Facades\Mail;
-use Illuminate\Http\Request;
+use setasign\Fpdi\Fpdi;
+use setasign\Fpdi\PdfParser\StreamReader;
+use Uspdev\Assinatura\Exceptions\AssinaturaException;
+use Uspdev\Assinatura\Models\Arquivo;
+use Uspdev\Assinatura\Models\Assinatura as AssinaturaModel;
 
-use Uspdev\Assinatura\Mail\NotificacaoAssinatura;
+class Assinatura
+{
+    /**
+     * Cadastra um PDF para assinatura e seus assinantes (que recebem e-mail).
+     *
+     * @param string|UploadedFile $arquivo caminho absoluto do PDF ou arquivo enviado por upload
+     * @param array $assinantes [['nome' => ..., 'email' => ..., 'codpes' => (opcional), 'ordem_assinatura' => (opcional)], ...]
+     * @param string|null $nomeOriginal nome do arquivo mostrado aos assinantes
+     * @return int id do Arquivo
+     */
+    public static function create($arquivo, array $assinantes, ?string $nomeOriginal = null): int
+    {
+        if (empty($assinantes)) {
+            throw new AssinaturaException('Informe ao menos um assinante.');
+        }
 
-class Assinatura {
+        // O último a assinar precisa ser uma pessoa com nº USP (codpes), que assina
+        // logada com a Senha Única: o registro no ValidaDoc é feito em nome dela.
+        $ultimaOrdem = max(array_map(fn ($a) => (int) ($a['ordem_assinatura'] ?? 0), $assinantes));
+        $ultimos = array_filter($assinantes, fn ($a) => (int) ($a['ordem_assinatura'] ?? 0) === $ultimaOrdem);
+        if (array_filter($ultimos, fn ($a) => empty($a['codpes']))) {
+            throw new AssinaturaException('O último assinante (maior ordem_assinatura) precisa ser uma pessoa '
+                . 'com nº USP (codpes).');
+        }
 
-    public static function create(string $arquivo, array $assinaturas){
+        if ($arquivo instanceof UploadedFile) {
+            $nomeOriginal ??= $arquivo->getClientOriginalName();
+            $conteudo = $arquivo->get();
+        } else {
+            if (!is_file($arquivo)) {
+                throw new AssinaturaException("Arquivo não encontrado: $arquivo");
+            }
+            $nomeOriginal ??= basename($arquivo);
+            $conteudo = file_get_contents($arquivo);
+        }
 
-        $file = new File($arquivo);
+        if (!str_starts_with($conteudo, '%PDF')) {
+            throw new AssinaturaException('Somente arquivos PDF podem ser assinados.');
+        }
 
-        // salvando arquivo
-        $path = Storage::putFile(config('assinatura.localArquivo'),$file);
+        $path = config('assinatura.pasta') . '/originais/' . \Str::uuid() . '.pdf';
+        static::disco()->put($path, $conteudo);
 
+        return DB::transaction(function () use ($path, $nomeOriginal, $assinantes) {
+            $arquivo = Arquivo::create(['path_arquivo' => $path, 'original_name' => $nomeOriginal]);
 
-        // gravando na tabela arquivos
-        $arquivo = new Arquivo();
-        $arquivo->path_arquivo = $path;
-        $arquivo->original_name = basename($file);
+            foreach ($assinantes as $assinante) {
+                if (empty($assinante['nome']) || empty($assinante['email'])) {
+                    throw new AssinaturaException('Todo assinante precisa de nome e e-mail.');
+                }
+                $arquivo->assinaturas()->create([
+                    'nome' => $assinante['nome'],
+                    'email' => $assinante['email'],
+                    'codpes' => $assinante['codpes'] ?? null,
+                    'ordem_assinatura' => $assinante['ordem_assinatura'] ?? 0,
+                ]);
+            }
+
+            return $arquivo->id;
+        });
+    }
+
+    public static function arquivoInfo(int $idArquivo): ?Arquivo
+    {
+        return Arquivo::with('assinaturas')->find($idArquivo);
+    }
+
+    /**
+     * Assina o documento em nome do assinante.
+     * Assinante com nº USP: precisa estar logado com esse nº USP.
+     * Assinante externo: precisa informar o código de validação recebido por e-mail.
+     *
+     * @throws AssinaturaException
+     * @return string mensagem de sucesso
+     */
+    public static function assinar(AssinaturaModel $assinatura, ?string $codigo = null): string
+    {
+        if ($assinatura->data_assinatura) {
+            throw new AssinaturaException('Documento já assinado por ' . $assinatura->nome . ' em ' . $assinatura->data_assinatura->format('d/m/Y H:i'));
+        }
+
+        if ($assinatura->codpes) {
+            if (!auth()->check() || (int) auth()->user()->codpes !== (int) $assinatura->codpes) {
+                throw new AssinaturaException('Para assinar é preciso estar logado com o nº USP ' . $assinatura->codpes . '.');
+            }
+        } elseif (!$codigo || !hash_equals(strtoupper($assinatura->codigo_validacao), strtoupper(trim($codigo)))) {
+            throw new AssinaturaException('Código de validação inválido.');
+        }
+
+        $anterior = AssinaturaModel::where('arquivo_id', $assinatura->arquivo_id)
+            ->whereNull('data_assinatura')
+            ->where('ordem_assinatura', '<', $assinatura->ordem_assinatura)
+            ->orderBy('ordem_assinatura')
+            ->first();
+        if ($anterior) {
+            throw new AssinaturaException('O documento só pode ser assinado depois da assinatura de ' . $anterior->nome . '.');
+        }
+
+        DB::transaction(function () use ($assinatura) {
+            $assinatura->data_assinatura = now();
+            $assinatura->save();
+
+            $path = static::gerarArquivoAssinado($assinatura->arquivo()->first());
+            $assinatura->path_arquivo_assinado = $path;
+            $assinatura->hash = hash('sha256', static::disco()->get($path));
+            $assinatura->save();
+        });
+
+        $mensagem = 'Documento ' . $assinatura->arquivo->original_name . ' assinado por ' . $assinatura->nome . '.';
+
+        $arquivo = $assinatura->arquivo()->with('assinaturas')->first();
+        if ($arquivo->assinado && $assinatura->codpes && ValidaDoc::habilitado()) {
+            try {
+                static::registrarValidadoc($arquivo);
+                $mensagem .= ' Documento registrado no ValidaDoc da USP.';
+            } catch (AssinaturaException $e) {
+                Log::warning('uspdev/assinatura: ' . $e->getMessage(), ['arquivo_id' => $arquivo->id]);
+                $mensagem .= ' Não foi possível registrá-lo no ValidaDoc (' . $e->getMessage() . ').';
+            }
+        }
+
+        return $mensagem;
+    }
+
+    /** Retorna verdadeiro se todos os assinantes já tiverem assinado o arquivo. */
+    public static function verificaAssinaturas(int $idArquivo): bool
+    {
+        return (bool) Arquivo::with('assinaturas')->find($idArquivo)?->assinado;
+    }
+
+    /** Caminho (no disco da biblioteca) da versão mais recente do arquivo (assinada, se houver) */
+    public static function ultimoDocumento(int $idArquivo): ?string
+    {
+        return Arquivo::with('assinaturas')->find($idArquivo)?->path_ultima_versao;
+    }
+
+    /** Resposta de download da versão mais recente do arquivo */
+    public static function obterArquivoAssinado(int $idArquivo)
+    {
+        $arquivo = Arquivo::with('assinaturas')->findOrFail($idArquivo);
+
+        return static::disco()->download($arquivo->path_ultima_versao, $arquivo->original_name);
+    }
+
+    /** Reenvia o e-mail de assinatura ao assinante */
+    public static function reenvioEmail(int $idArquivo, string $email): string
+    {
+        $assinatura = AssinaturaModel::where('arquivo_id', $idArquivo)->where('email', $email)->first();
+        if (!$assinatura) {
+            return 'Assinante não encontrado para este arquivo.';
+        }
+        if ($assinatura->data_assinatura) {
+            return 'Documento já assinado em ' . $assinatura->data_assinatura->format('d/m/Y H:i');
+        }
+
+        \Mail::to($assinatura->email, $assinatura->nome)->queue(new \Uspdev\Assinatura\Mail\NotificacaoAssinatura($assinatura));
+
+        return 'E-mail enviado para ' . $assinatura->email;
+    }
+
+    /** Reenvia ao e-mail os links de todos os documentos que ele ainda precisa assinar */
+    public static function enviarLinksPendentes(string $email): int
+    {
+        $pendentes = AssinaturaModel::with('arquivo')->where('email', $email)->whereNull('data_assinatura')->get();
+        foreach ($pendentes as $assinatura) {
+            \Mail::to($assinatura->email, $assinatura->nome)->queue(new \Uspdev\Assinatura\Mail\NotificacaoAssinatura($assinatura));
+        }
+
+        return $pendentes->count();
+    }
+
+    /**
+     * Registra a versão mais recente (totalmente assinada) no ValidaDoc da USP.
+     * Pode ser chamado de novo se o registro falhou na hora da assinatura.
+     *
+     * @throws AssinaturaException
+     */
+    public static function registrarValidadoc(Arquivo $arquivo): Arquivo
+    {
+        if (!$arquivo->assinado) {
+            throw new AssinaturaException('O documento ainda não foi assinado por todos os assinantes.');
+        }
+
+        $path = $arquivo->path_ultima_versao;
+        $resultado = ValidaDoc::registrar(static::disco()->get($path), $arquivo->original_name);
+
+        $arquivo->checksum_doc_valido = $resultado->checksumDocumento ?? null;
+        $arquivo->data_validacao = !empty($resultado->dataValidacao) ? \Carbon\Carbon::createFromFormat('d/m/Y', $resultado->dataValidacao) : now();
+        $arquivo->codpes_validador = $resultado->codigoPessoaCadastro ?? null;
+        $arquivo->codigo_validacao_usp = $resultado->codigoValidacao ?? null;
+        $arquivo->path_arquivo_validado = $path;
         $arquivo->save();
 
-        // Salvando as assinaturas
-
-        foreach($assinaturas as $assinatura){
-            $assinatura_model = new AssinaturaModel;
-            $assinatura_model->arquivo_id = $arquivo->id;
-            $assinatura_model->nome = $assinatura['nome'];
-            $assinatura_model->email = $assinatura['email'];
-
-            if (array_key_exists('codpes', $assinatura)) {
-                $assinatura_model->codpes = $assinatura['codpes'];
-            }
-
-            if (array_key_exists('ordem_assinatura', $assinatura)) {
-                $assinatura_model->ordem_assinatura = $assinatura['ordem_assinatura'];
-            }
-
-            $assinatura_model->save();
-        }
-        return $arquivo->id;
-    }
-
-    public static function arquivoInfo(Int $idArquivo) {
-        return Arquivo::find($idArquivo);
+        return $arquivo;
     }
 
     /**
-     * Reenvia e-mail com código da assinatura
-     * @param int $idArquivo Id do arquivo a ser assinado
-     * @param String $emailAssinante E-mail do assinante do arquivo
-     */
-    public static function reenvioEmail($idArquivo, $emailAssinante)
-    {
-        $assinatura = AssinaturaModel::where('arquivo_id',$idArquivo)
-                                ->where('email',$emailAssinante)
-                                ->get();
-
-        if ($assinatura->isEmpty())
-        {
-            return "Assinante não encontrado para este arquivo.";
-        } elseif (!is_null($assinatura->first()->data_assinatura))
-        {
-            return "Documento já assinado em ".date_create($assinatura->first()->data_assinatura)->format('d/m/Y H:i:s');
-        }
-
-        $mensagem = "Código de validação da assinatura: *".$assinatura->first()->codigo_validacao."*
-        ";
-        $mensagem.= "Sua assinatura precisa ser confirmada através do link [Confirmação de assinatura](".env('APP_URL')."/assinatura/pendente/".$assinatura->first()->email.")";
-
-        Mail::to($assinatura->first()->email, $assinatura->first()->nome)
-            ->queue(new NotificacaoAssinatura($assinatura->first(), $mensagem));
-
-        return "E-mail enviado, verifique sua caixa de entrada ou SPAM";
-
-    }
-
-    /**
-     * Verifica se a assinatura é verdadeira
-     */
-
-    /**
-     * Retona a URL da última versão do arquivo assinado
-     * @param BigInteger idArquivo Id do arquivo a ser baixado
+     * Gera uma versão do PDF com rodapé de verificação em todas as páginas
+     * e uma página final com as assinaturas feitas até agora.
      *
-     * @return \Illuminate\Http\Response
+     * @return string caminho do novo arquivo no disco da biblioteca
      */
-    public static function obterUrlArquivoAssinado($idArquivo)
+    public static function gerarArquivoAssinado(Arquivo $arquivo): string
     {
-        $arquivo = Arquivo::find($idArquivo);
-        if (Assinatura::verificaAssinaturas($idArquivo))
-        {
-            if (empty($arquivo->id))
-            {
-                return null;
-            } else
-            {
-                return Storage::url($arquivo->path_arquivo_validado);
-            }
-        } else
-        {
-            return Storage::url($arquivo->path_arquivo);
-        }
-    }
+        $arquivo->load('assinaturas');
+        $urlConsulta = route('assinatura.consulta', ['codigo' => $arquivo->codigo_validacao]);
 
-    /**
-     * Retona o arquivo assinado, após assinatura do assinante de maior prioridade (doc validado)
-     * @param BigInteger idArquivo Id do arquivo a ser baixado
-     *
-     * @return \Illuminate\Http\Response
-     */
-    public static function obterArquivoAssinado($idArquivo)
-    {
-        if (Assinatura::verificaAssinaturas($idArquivo))
-        {
-            $arquivo = Arquivo::find($idArquivo);
-            if (empty($arquivo->id))
-            {
-                return null;
-            } else
-            {
-                return Storage::download($arquivo->path_arquivo_validado, $arquivo->original_name);
-            }
-        } else
-        {
-            return null;
-        }
-    }
+        $paginaAssinaturas = Pdf::loadView('assinatura::pdf.assinatura', [
+            'arquivo' => $arquivo,
+            'assinaturas' => $arquivo->assinaturas->whereNotNull('data_assinatura')->sortBy('data_assinatura'),
+            'urlConsulta' => $urlConsulta,
+        ])->output();
 
-    /**
-     * Retorna verdadeiro se todos os assinantes já tiverem assinado o arquivo.
-     * @param BigInteger idArquivo Id do arquivo
-     * @return boolean
-     */
-    public static function verificaAssinaturas($idArquivo)
-    {
-        $assinaturas = AssinaturaModel::where('arquivo_id',$idArquivo)->orderBy('updated_at','desc')->get();
-        $totalAssinantes = $assinaturas->count();
-        $totalAssinaturas = $assinaturas->whereNotNull('data_assinatura')->count();
+        $rodape = static::latin1('Documento assinado eletronicamente. Código de verificação: '
+            . $arquivo->codigo_validacao . ' - ' . $urlConsulta);
 
-        return ($totalAssinantes == $totalAssinaturas);
+        try {
+            $pdf = new Fpdi();
+            $pdf->SetAutoPageBreak(false);
+            $pdf->SetTitle(static::latin1($arquivo->original_name));
 
-    }
+            $paginas = $pdf->setSourceFile(StreamReader::createByString(static::disco()->get($arquivo->path_arquivo)));
+            for ($i = 1; $i <= $paginas; $i++) {
+                $tpl = $pdf->importPage($i);
+                $tamanho = $pdf->getTemplateSize($tpl);
+                $pdf->AddPage($tamanho['orientation'], [$tamanho['width'], $tamanho['height']]);
+                $pdf->useTemplate($tpl);
 
-    /**
-     *  Gera assinaturas em ordem de prioridade, sendo o último assinante o mais importante.
-     * @param int $idArquivo O ID do arquivo a ser assinado
-     * @param String $email O email do assinante
-     * @param String $codigo_validacao o código de validação recebido por e-mail - somente necessário para assinantes sem vínculo USP
-     */
-    public static function geraAssinatura(int $idArquivo, String $email, String $codigo_validacao)
-    {
-        $arquivo = Arquivo::with('assinaturas')->where('id',$idArquivo)->get();
-        if ($arquivo->isEmpty()) {
-            return 'Arquivo informado não encontrado';
-        }
-        $arquivo = $arquivo->first();
-
-        $assinatura = $arquivo->assinaturas->where('email',$email);
-        if ($assinatura->isEmpty()) {
-            return 'E-mail '.$email.' não encontrado como assinante deste arquivo';
-        }
-
-        $assinatura = $assinatura->first();
-        if (!empty($assinatura->data_assinatura)) {
-            return 'Documento já assinado em '.date_create($assinatura->data_assinatura)->format('d/m/Y').', por '.$assinatura->nome;
-        }
-
-        if ($assinatura->ordem_assinatura > 1) {
-
-            $assOrdem = AssinaturaModel::where('arquivo_id',$idArquivo)
-                                        ->where('ordem_assinatura','<>', $assinatura->first()->ordem_assinatura)
-                                        ->whereNull('data_assinatura')
-                                        ->orderBy('ordem_assinatura')
-                                        ->get();
-
-            if ($assOrdem->isNotEmpty() && $assOrdem->first()->ordem_assinatura < $assinatura->first()->ordem_assinatura) {
-                return 'Documento não pode ser assinado antes de '.$assOrdem->first()->nome.' assinar';
-            }
-        }
-
-        if (!empty($assinatura->codpes) && auth()->check()) {
-            return 'Para assinar é preciso estar logado no sistema';
-        } elseif (!empty($assinatura->codpes) && auth()->user()->codpes <> $assinatura->codpes) {
-            return 'O usuário precisa estar logado com o mesmo número USP do assinante registrado';
-        } elseif ($email != $assinatura->email) {
-            return 'O e-mail informado deve ser o mesmo do assinante registrado';
-            if (!empty($codigo_validacao) && $codigo_validacao != $assinatura->arquivo->codigo_validacao) {
-                return "Código de validação inválido, clique no link e tente novamente";
-            }
-        }
-
-        $dataAssinatura = new \DateTime('now');
-        $txtAssinatura  = null;
-        $nomeArquivoAss = "html".$email."-".date_timestamp_get($dataAssinatura).".pdf";
-        $nomeArquivo    = "doc".$email."-".date_timestamp_get($dataAssinatura).".pdf";
-        $data           = array();
-
-        $assinatura->data_assinatura = $dataAssinatura;
-        $assinatura->update();
-
-        //Validar o arquivo com a ferramenta USP caso todos já tenham assinado
-        if (Assinatura::verificaAssinaturas($idArquivo) && auth()->check() && !empty(auth()->user()->codpes))
-        {
-            $txtAssinatura = Assinatura::geraTxtAssinatura($idArquivo);
-            $data = ['codigo_validacao' => $assinatura->codigo_validacao
-                    ,'nomeUsuario'      => $assinatura->nome
-                    ,'nusp'             => $assinatura->codpes
-                    ,'email'            => $assinatura->email
-                    ,'dataAss'          => $dataAssinatura->format('d/m/Y H:i:s')
-                    ];
-
-            $txt = view('assinatura::pdf.assinatura', $data);
-
-            $urlArquivoAssinado = Assinatura::geraArquivoAssinatura($txt.$txtAssinatura,$nomeArquivoAss,$nomeArquivo,$idArquivo,$idArquivo);
-
-            if ($urlArquivoAssinado === false) return 'Erro na validação do arquivo';
-
-            $validacaoDoc = Assinatura::geraValidacaoDocumento($urlArquivoAssinado,$idArquivo);
-            if ($validacaoDoc === false || !empty(json_decode($validacaoDoc)->erro))
-            {
-                Storage::delete([Storage::path(config('assinatura.localArquivo')."/"."html/".$nmArquivo),
-                                 Storage::path($urlArquivoAssinado)
-                                ]);
-
-                $assinatura->data_assinatura = null;
-                $assinatura->update();
-
-                if (!empty(json_decode($validacaoDoc)->erro)) return abort(500,json_decode($validacaoDoc)->erro);
-                return false;
-            } else
-            {
-                $validacaoDoc = json_decode($validacaoDoc);
-
-                $arquivo = Arquivo::find($idArquivo);
-                $arquivo->checksum_doc_valido   = $validacaoDoc->checksumDocumento;
-                $arquivo->data_validacao        = date_create_from_format('d/m/Y',$validacaoDoc->dataValidacao);
-                $arquivo->codpes_validador      = $validacaoDoc->codigoPessoaCadastro;
-                $arquivo->codigo_validacao_usp  = $validacaoDoc->codigoValidacao;
-                $arquivo->path_arquivo_validado = $urlArquivoAssinado;
-                $arquivo->update();
+                $pdf->SetFont('Helvetica', '', 6.5);
+                $pdf->SetTextColor(90, 90, 90);
+                $pdf->SetXY(5, $tamanho['height'] - 6);
+                $pdf->Cell($tamanho['width'] - 10, 4, $rodape, 0, 0, 'C');
             }
 
-        }
-        //Storage::download(Storage::path($urlArquivoAssinado));
+            $paginas = $pdf->setSourceFile(StreamReader::createByString($paginaAssinaturas));
+            for ($i = 1; $i <= $paginas; $i++) {
+                $tpl = $pdf->importPage($i);
+                $tamanho = $pdf->getTemplateSize($tpl);
+                $pdf->AddPage($tamanho['orientation'], [$tamanho['width'], $tamanho['height']]);
+                $pdf->useTemplate($tpl);
+            }
 
-        return "Documento(s) assinado(s) por ".$assinatura->nome;
-    }
-
-    /**
-     * Método para gerar texto com grupo de assinaturas
-     * @param int $idArquivo Id do arquivo
-     * @return String
-     */
-    private static function geraTxtAssinatura($idArquivo) {
-        $txtAssinatura = null;
-
-        $documento = AssinaturaModel::where('arquivo_id',$idArquivo)
-                                    ->whereNotNull('data_assinatura')
-                                    ->orderBy('ordem_assinatura', 'desc')
-                                    ->orderBy('updated_at','desc')
-                                    ->get();
-
-        foreach ($documento as $doc) {
-                $txtAssinatura.= view('assinatura::pdf._partials.linha-assinatura',
-                                        ['codigo_validacao' => $doc->codigoValidacao
-                                        ,'nomeUsuario'      => $doc->nome
-                                        ,'nusp'             => $doc->codpes
-                                        ,'email'            => $doc->email
-                                        ,'dataAss'          => date_create($doc->updated_at)->format('d/m/Y H:i:s')
-                                        ]);
+            $conteudo = $pdf->Output('S');
+        } catch (\setasign\Fpdi\PdfParser\PdfParserException $e) {
+            throw new AssinaturaException('Não foi possível processar o PDF (' . $e->getMessage() . '). '
+                . 'PDFs protegidos ou com compressão de PDF 1.5+ não são suportados: salve-o como PDF 1.4 e envie de novo.');
         }
 
-        return $txtAssinatura;
+        $path = config('assinatura.pasta') . '/assinados/' . $arquivo->id . '-' . now()->format('YmdHisv') . '.pdf';
+        static::disco()->put($path, $conteudo);
+
+        return $path;
     }
 
-    /**
-     * Gera o arquivo assinado
-     * @param String $htmlAssinatura contém HTML da linha da assinatura
-     * @param String $nmArquivo nome do arquivo intermediário
-     * @param String $nomeDocAssinado nome do arquivo do documento assinado
-     * @param int $idArquivo Id do arquivo
-     *
-     * @return String path do arquivo assinado.
-     */
-    private function geraArquivoAssinatura($htmlAssinatura,$nmArquivo,$nomeDocAssinado,$idArquivo) {
-
-        $pdf = Pdf::loadHTML($htmlAssinatura);
-        $pdf->save(Storage::path(config('assinatura.localArquivo')."/"."html/".$nmArquivo));
-        $arquivo = Arquivo::find($idArquivo);
-
-        $oMerger = PDFMerger::init();
-
-        $oMerger->addPDF(Storage::path($arquivo->path_arquivo),'all');
-        $oMerger->addPDF(Storage::path(config('assinatura.localArquivo')."/"."html/".$nmArquivo, 'all'));
-
-        $path_arquivo_valido = Storage::path(config('assinatura.localArquivo')."/".$nomeDocAssinado);
-
-        $oMerger->merge();
-        $oMerger->save($path_arquivo_valido);
-
-        Storage::delete(Storage::path(config('assinatura.localArquivo')."/"."html/".$nmArquivo));
-        //return env("APP_URL")."/upload/assinaturas/docAssinado/".$nomeDocAssinado;
-        return config('assinatura.localArquivo')."/".$nomeDocAssinado;
-    }
-
-    /**
-     * Gera validação do documento pela USP
-     * @param String $path_arquivo
-     * @param int $idArquivo Id do arquivo a ser validado
-     */
-    public static function geraValidacaoDocumento($path_arquivo, $idArquivo)
+    /** Código aleatório no formato XXXX-XXXX-XXXX-XXXX (sem caracteres ambíguos) */
+    public static function geraCodigo(): string
     {
-        if (!file_exists($path_arquivo)) return false;
-
-        if (!Assinatura::verificaAssinaturas($idArquivo))
-        {
-            return false;
-            //return 'O documento ainda não foi assinado por todos os interessados';
+        $caracteres = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        $codigo = '';
+        for ($i = 0; $i < 16; $i++) {
+            if ($i > 0 && $i % 4 == 0) {
+                $codigo .= '-';
+            }
+            $codigo .= $caracteres[random_int(0, strlen($caracteres) - 1)];
         }
 
-        //funciona somente com o uspdev\senhaunica-socialite -> alterado o arquivo SERVER da senha única
-        $token = session('oauth_wsuserid');
-        $ch = curl_init();
-
-        curl_setopt_array($ch, [
-            CURLOPT_URL => 'https://uspdigital.usp.br/wsusp/validadoc/',
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST => true,
-            CURLOPT_CUSTOMREQUEST => 'POST',
-            CURLOPT_ENCODING => '',
-            CURLOPT_MAXREDIRS => 10,
-            CURLOPT_TIMEOUT => 0,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
-            CURLOPT_HTTPHEADER => [
-                'X-USERNAME: '.env('ASSINATURA_USERNAME'),
-                'X-PASSWORD: '.env('ASSINATURA_PASSWORD'),
-                'Authorization: Bearer ' . $token,
-            ],
-            CURLOPT_POSTFIELDS => [
-                'documentopdf'      => new \CURLFILE($path_arquivo),
-                'nomesistemaorigem' => 'Sistema de Estágios FCF'
-            ],
-            //CURLOPT_PROTOCOLS => CURLPROTO_HTTPS
-        ]);
-
-        $resultado = curl_exec($ch);
-        curl_close($ch);
-
-        return $resultado;
+        return $codigo;
     }
 
-    /**
-     * Valida o documento pela USP como um documento digital válido
-     * @param Request $request
-     * @return json
-     */
-    public function validaDocumento(Request $request)
+    public static function disco()
     {
-        $request->validate([
-            'arquivo' => 'required|file',
-        ]);
-        $ch = curl_init();
-
-        $request->file('arquivo')->move(storage_path('app/public/'),$request->file('arquivo')->getClientOriginalName()."_forvalidate");
-        $path = storage_path('app/public/')."/".$request->file('arquivo')->getClientOriginalName()."_forvalidate";
-
-        if (!file_exists($path)) {
-            return json_encode(['erro'=>"Erro: Arquivo PDF não encontrado no caminho especificado: " . $path ]);
-        }
-
-        $postFields = [
-            'documentopdf' => new \CURLFile($path, 'application/pdf', basename($path))
-        ];
-
-        curl_setopt_array($ch, [
-            CURLOPT_URL => 'https://uspdigital.usp.br/wsusp/validadoc/verificar/',
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_ENCODING => '',
-            CURLOPT_MAXREDIRS => 10,
-            CURLOPT_TIMEOUT => 0,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
-            CURLOPT_POST => true,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: multipart/form-data',
-                'X-USERNAME: '.env('ASSINATURA_USERNAME'),
-                'X-PASSWORD: '.env('ASSINATURA_PASSWORD')
-            ],
-            CURLOPT_POSTFIELDS => $postFields,
-
-            CURLOPT_RETURNTRANSFER => true,
-            //CURLOPT_PROTOCOLS => CURLPROTO_HTTPS
-        ]);
-
-        $resultado = curl_exec($ch);
-        curl_close($ch);
-
-        $res = json_decode($resultado);
-
-        $arquivo = Arquivo::where('codigo_validacao_usp',$res->codigoValidacao)
-                        ->where('checksum_doc_valido',$res->checksumDocumento)
-                        ->first();
-
-        File::delete([$path]);
-
-        return view('assinatura::return_validacao_assinatura',['resultado'=>json_decode($resultado),'path'=>Storage::url($arquivo->path_arquivo_validado)]);
-
-        //return json_decode($resultado);
+        return Storage::disk(config('assinatura.disco'));
     }
 
-    /**
-     * Valida o documento pela USP como um documento digital válido
-     * @param String $path_arquivo Path do arquivo a ser validado
-     * @return json
-     */
-    public function validaDocumentoCodigo($path_arquivo, Arquivo $arquivo)
+    private static function latin1(string $texto): string
     {
-        //$file = new File($path_arquivo);
-        $ch = curl_init();
-
-        curl_setopt_array($ch, [
-            CURLOPT_URL => 'https://uspdigital.usp.br/wsusp/validadoc/verificar/'.$arquivo->codigo_validacao_usp,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_ENCODING => '',
-            CURLOPT_MAXREDIRS => 10,
-            CURLOPT_TIMEOUT => 0,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
-            CURLOPT_POST => false,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: multipart/form-data',
-                'X-USERNAME: '.env('ASSINATURA_USERNAME'),
-                'X-PASSWORD: '.env('ASSINATURA_PASSWORD')
-            ],
-            CURLOPT_POSTFIELDS => json_encode([
-                'documentopdf' => new \CURLFILE($path_arquivo)
-            ]),
-
-            CURLOPT_RETURNTRANSFER => true,
-            //CURLOPT_PROTOCOLS => CURLPROTO_HTTPS
-        ]);
-
-        $resultado = curl_exec($ch);
-        curl_close($ch);
-        return $resultado;
-
+        return mb_convert_encoding($texto, 'Windows-1252', 'UTF-8');
     }
-
 }

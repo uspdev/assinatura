@@ -3,7 +3,6 @@
 namespace Uspdev\Assinatura\Mail;
 
 use Illuminate\Bus\Queueable;
-use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Mail\Mailable;
 use Illuminate\Queue\SerializesModels;
 use Uspdev\Assinatura\Models\Assinatura;
@@ -12,28 +11,16 @@ class NotificacaoAssinatura extends Mailable
 {
     use Queueable, SerializesModels;
 
-    public $assinatura;
-    public $mensagem;
-
-    /**
-     * Create a new message instance.
-     *
-     * @return void
-     */
-    public function __construct(Assinatura $assinatura, $mensagem)
+    public function __construct(public Assinatura $assinatura)
     {
-        $this->assinatura = $assinatura;
-        $this->mensagem = $mensagem;
     }
 
-    /**
-     * Build the message.
-     *
-     * @return $this
-     */
     public function build()
     {
-        return $this->markdown('assinatura::emails.assinatura_check')
-                    ->subject("[SISTEMA DE ESTAGIOS FCF] Notificação de Assinatura");
+        return $this->subject('[' . config('assinatura.nome_sistema') . '] Documento para assinatura: ' . $this->assinatura->arquivo->original_name)
+            ->markdown('assinatura::emails.assinatura_check', [
+                'assinatura' => $this->assinatura,
+                'url' => $this->assinatura->urlAssinatura(),
+            ]);
     }
 }

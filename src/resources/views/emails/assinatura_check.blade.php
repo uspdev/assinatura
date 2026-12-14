@@ -1,12 +1,22 @@
 @component('mail::message')
-# Prezado {{ $assinatura->nome }}
+# Prezado(a) {{ $assinatura->nome }}
 
-{{ $mensagem }}
+Há um documento aguardando sua assinatura eletrônica: **{{ $assinatura->arquivo->original_name }}**.
 
-@component('mail::button', ['url' => env('APP_URL')."/assinatura/pendente/".$assinatura->email ])
-Confirmar Assinatura
+@if ($assinatura->codpes)
+Entre no sistema com sua Senha Única USP para assiná-lo.
+@else
+Para assinar, abra o link abaixo e informe o código de validação:
+
+**{{ $assinatura->codigo_validacao }}**
+
+O link vale por {{ config('assinatura.validade_link_dias') }} dias.
+@endif
+
+@component('mail::button', ['url' => $url])
+Assinar documento
 @endcomponent
 
 Obrigado,<br>
-{{ config('app.name') }}
+{{ config('assinatura.nome_sistema') }}
 @endcomponent
