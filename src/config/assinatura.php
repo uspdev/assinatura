@@ -7,7 +7,7 @@ return [
     | para gerar a versão assinada).
     */
     'disco' => env('ASSINATURA_DISCO', 'local'),
-    'pasta' => env('ASSINATURA_PASTA', env('ASSINATURA_LOCAL_ARQUIVO', 'assinaturas')),
+    'pasta' => env('ASSINATURA_PASTA', 'assinaturas'),
 
     /*
     | Layout blade usado pelas páginas da biblioteca. Ele deve ter
@@ -42,8 +42,8 @@ return [
     'validadoc' => [
         'habilitado' => env('ASSINATURA_VALIDADOC_HABILITADO', true),
         'url' => env('ASSINATURA_VALIDADOC_URL', 'https://uspdigital.usp.br/wsusp/validadoc'),
-        'username' => env('ASSINATURA_VALIDADOC_USERNAME', env('ASSINATURA_USERNAME')),
-        'password' => env('ASSINATURA_VALIDADOC_PASSWORD', env('ASSINATURA_PASSWORD')),
+        'username' => env('ASSINATURA_VALIDADOC_USERNAME'),
+        'password' => env('ASSINATURA_VALIDADOC_PASSWORD'),
         // Chave da sessão com o wsuserid (Senha Única) da pessoa logada, enviado como
         // "Authorization: Bearer" ao registrar documentos. A uspdev/senhaunica-socialite
         // (>= 4.5.15) grava essa chave no login.

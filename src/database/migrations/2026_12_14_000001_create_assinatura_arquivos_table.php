@@ -8,11 +8,6 @@ return new class extends Migration
 {
     public function up(): void
     {
-        // instalações da versão 1 já têm a tabela "arquivos": a migration de atualização a renomeia
-        if (Schema::hasTable('assinatura_arquivos') || $this->tabelaLegada()) {
-            return;
-        }
-
         Schema::create('assinatura_arquivos', function (Blueprint $table) {
             $table->id();
             $table->timestamps();
@@ -26,11 +21,6 @@ return new class extends Migration
             $table->string('codigo_validacao_usp', 50)->nullable();
             $table->string('path_arquivo_validado')->nullable();
         });
-    }
-
-    private function tabelaLegada(): bool
-    {
-        return Schema::hasTable('arquivos') && Schema::hasColumn('arquivos', 'codigo_validacao_usp');
     }
 
     public function down(): void

@@ -8,11 +8,6 @@ return new class extends Migration
 {
     public function up(): void
     {
-        // instalações da versão 1 já têm a tabela "assinaturas": a migration de atualização a renomeia
-        if (Schema::hasTable('assinatura_assinaturas') || Schema::hasTable('assinaturas') && Schema::hasColumn('assinaturas', 'path_arquivo_assinado')) {
-            return;
-        }
-
         Schema::create('assinatura_assinaturas', function (Blueprint $table) {
             $table->id();
             $table->foreignId('arquivo_id')->constrained('assinatura_arquivos')->cascadeOnDelete();

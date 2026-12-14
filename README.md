@@ -235,15 +235,3 @@ Exemplos de uso na aplicação:
 ## Limitações
 
 - O PDF é processado com o FPDI gratuito, que não lê PDFs criptografados nem PDFs com compressão de objetos (PDF 1.5+ com *object streams*). Nesses casos, `create()`/`assinar()` lançam `AssinaturaException`, com a orientação de salvar o arquivo como PDF 1.4. PDFs gerados pelo dompdf funcionam.
-
-## Atualizando da versão 1
-
-- As tabelas `arquivos` e `assinaturas` são renomeadas para `assinatura_arquivos` e `assinatura_assinaturas` pela migration `atualiza_assinatura_v2`. Os nomes antigos colidiam com tabelas das aplicações.
-- `config/assinatura.php`: `localArquivo` passou a se chamar `pasta`. As variáveis `ASSINATURA_LOCAL_ARQUIVO`, `ASSINATURA_USERNAME` e `ASSINATURA_PASSWORD` ainda são lidas.
-- O método de serviço `geraAssinatura()` foi substituído por `assinar()`.
-- As rotas da v1 continuam com os mesmos caminhos e nomes, mas protegidas: antes era possível ver e assinar documentos sabendo apenas o e-mail do assinante.
-  - `pendente/{email}` não lista mais os documentos; reenvia os links para o e-mail.
-  - `arquivo`, `view`, `doc_assinado` e `url` exigem que a pessoa seja assinante, admin ou tenha um link assinado.
-  - `geraAssinatura` exige login.
-  - `arquivoAssinado/{id}` passou a ser `doc_assinado/{id}`, com o mesmo nome de rota `assinatura.arquivo.assinado`.
-- As dependências `laravel/breeze`, `uspdev/replicado`, `codedge/laravel-fpdf` e `webklex/laravel-pdfmerger` foram removidas.
