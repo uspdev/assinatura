@@ -49,6 +49,8 @@ ASSINATURA_VALIDADOC_PASSWORD=senha
 ASSINATURA_NOME_SISTEMA="Nome do seu sistema"   # enviado ao ValidaDoc e usado no assunto do e-mail
 ```
 
+O PDF assinado traz, na página de assinaturas, o link de validação do ValidaDoc com o código do registro (`https://portalservicos.usp.br/iddigital/<código>`). Como o código só existe depois do registro, na última assinatura o PDF é gerado duas vezes: a versão enviada ao ValidaDoc (`path_arquivo_validado` em `assinatura_arquivos`) e a final, igual mais o link (`path_arquivo_assinado`), que é a entregue a todos.
+
 O registro no ValidaDoc é obrigatório: sem usuário e senha a última assinatura falha. `ASSINATURA_VALIDADOC_HABILITADO=false` desliga o ValidaDoc e serve só para testes automatizados (no `phpunit.xml`).
 
 Regras do ValidaDoc:
@@ -195,7 +197,7 @@ Exemplo em uma view, mostrando o documento e a situação:
 
 ### Rotas oferecidas pela biblioteca
 
-Todas ficam no prefixo `/assinatura` (`prefixo_rotas` no config), usam o middleware `web` e têm nomes começando com `assinatura.`.
+São 18 rotas. Todas ficam no prefixo `/assinatura` (`prefixo_rotas` no config), usam o middleware `web` e têm nomes começando com `assinatura.`.
 
 **Acesso aos arquivos**: ver a última coluna.
 - *assinante*: pessoa logada que é assinante do documento (pelo nº USP ou pelo e-mail);
@@ -222,6 +224,13 @@ Todas ficam no prefixo `/assinatura` (`prefixo_rotas` no config), usam o middlew
 | `GET /assinatura/assinar/{assinatura}` | `assinatura.externo` | Página do assinante externo: mostra o documento e pede o código | link assinado (enviado por e-mail) |
 | `POST /assinatura/assinar/{assinatura}` | `assinatura.assinar.externo` | Assina com o código (`codigo`) | link assinado |
 
+#### Administração
+
+| Método e rota | Nome | O que faz | Acesso |
+|---|---|---|---|
+| `GET /assinatura/documentos` | `assinatura.documentos` | Administração: todos os documentos enviados para assinatura, com assinantes, `1/3 assinaram`, situação, código do ValidaDoc, ações (ver, original, baixar assinado, URL JSON, reenviar e-mail aos pendentes), busca por `?busca=` (nome do arquivo, código, assinante ou e-mail) e um formulário para enviar um PDF para assinatura | admin |
+| `GET /assinatura/documentos/{arquivo}` | `assinatura.documentos.show` | Administração: status de um documento, com barra de progresso e cada assinante na ordem: *assinou* (data e hora), *pode assinar agora* ou *aguardando os anteriores*; reenvio de e-mail aos pendentes | admin |
+
 #### Listar, reenviar e verificar
 
 | Método e rota | Nome | O que faz | Acesso |
@@ -229,7 +238,7 @@ Todas ficam no prefixo `/assinatura` (`prefixo_rotas` no config), usam o middlew
 | `GET /assinatura/listar-docs-assinados` | `assinatura.arquivo.ass.email` | Lista os documentos assinados, com assinantes, situação, código e links. Cada pessoa vê os documentos em que ela assinou; o admin vê todos e pode filtrar por `?email=` | logado |
 | `GET /assinatura/pendente/{email?}` | `assinatura.pendente` | Logado: redireciona para `/assinatura/pendentes`. Sem login: reenvia ao e-mail informado os links de tudo o que ele tem para assinar, sem revelar se há algum | público (10/min) |
 | `GET /assinatura/reenviarEmail/{arquivo}/{email}` | `assinatura.reenviar.email` | Reenvia o e-mail de assinatura a um assinante pendente. Responde com um texto; o e-mail só vai para o endereço cadastrado | público (5/min) |
-| `GET /assinatura/consulta?codigo=...` | `assinatura.consulta` | Consulta pelo código impresso no PDF: situação, assinantes, ValidaDoc e download (do PDF assinado, se concluído) | público |
+| `GET /assinatura/consulta?codigo=...` | `assinatura.consulta` | Consulta pelo código impresso no PDF: destaque verde "Documento válido e assinado" com o link de verificação no ValidaDoc (`https://portalservicos.usp.br/iddigital/<código>`) quando concluído (ou quantos já assinaram), assinantes e download do PDF assinado | público |
 | `GET /assinatura/validar` | `assinatura.validar` | Formulário para validar um PDF | público |
 | `POST /assinatura/validar` | `assinatura.validar.enviar` | Compara o PDF enviado (SHA-256) com os PDFs assinados e consulta o ValidaDoc | público (10/min) |
 

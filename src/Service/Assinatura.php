@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use setasign\Fpdi\Fpdi;
+use setasign\Fpdi\PdfReader\PageBoundaries;
 use setasign\Fpdi\PdfParser\StreamReader;
 use Uspdev\Assinatura\Exceptions\AssinaturaException;
 use Uspdev\Assinatura\Models\Arquivo;
@@ -128,25 +129,26 @@ class Assinatura
             throw new AssinaturaException('O último assinante precisa ter nº USP (codpes) para o registro no ValidaDoc.');
         }
 
-        $path = null;
+        $gerados = [];
         try {
-            DB::transaction(function () use ($assinatura, $arquivo, &$path) {
+            DB::transaction(function () use ($assinatura, $arquivo, &$gerados) {
                 $assinatura->data_assinatura = now();
                 $assinatura->save();
 
-                $path = static::gerarArquivoAssinado($arquivo);
+                $path = $gerados[] = static::gerarArquivoAssinado($arquivo);
+                if (ValidaDoc::habilitado()) {
+                    // o código do ValidaDoc só existe depois do registro: o PDF final
+                    // é gerado de novo, com o link de validação desse código
+                    static::registrarValidadoc($arquivo, $path);
+                    $path = $gerados[] = static::gerarArquivoAssinado($arquivo);
+                }
+
                 $assinatura->path_arquivo_assinado = $path;
                 $assinatura->hash = hash('sha256', static::disco()->get($path));
                 $assinatura->save();
-
-                if (ValidaDoc::habilitado()) {
-                    static::registrarValidadoc($arquivo, $path);
-                }
             });
         } catch (\Throwable $e) {
-            if ($path) {
-                static::disco()->delete($path);
-            }
+            static::disco()->delete($gerados);
             $assinatura->refresh();
             Log::warning('uspdev/assinatura: última assinatura desfeita: ' . $e->getMessage(), ['arquivo_id' => $arquivo->id]);
             if ($e instanceof AssinaturaException) {
@@ -241,6 +243,8 @@ class Assinatura
     /**
      * Registra o PDF assinado no ValidaDoc da USP, em nome de quem está logado
      * (o último assinante). Chamado dentro da transação da última assinatura.
+     * path_arquivo_validado guarda o PDF enviado ao ValidaDoc; o PDF final
+     * (path_arquivo_assinado) é o mesmo, mais o link com o código do registro.
      *
      * @throws AssinaturaException
      */
@@ -287,7 +291,7 @@ class Assinatura
 
             $paginas = $pdf->setSourceFile(StreamReader::createByString(static::disco()->get($arquivo->path_arquivo)));
             for ($i = 1; $i <= $paginas; $i++) {
-                $tpl = $pdf->importPage($i);
+                $tpl = $pdf->importPage($i, PageBoundaries::CROP_BOX, true, true);
                 $tamanho = $pdf->getTemplateSize($tpl);
                 $pdf->AddPage($tamanho['orientation'], [$tamanho['width'], $tamanho['height']]);
                 $pdf->useTemplate($tpl);
@@ -295,12 +299,12 @@ class Assinatura
                 $pdf->SetFont('Helvetica', '', 6.5);
                 $pdf->SetTextColor(90, 90, 90);
                 $pdf->SetXY(5, $tamanho['height'] - 6);
-                $pdf->Cell($tamanho['width'] - 10, 4, $rodape, 0, 0, 'C');
+                $pdf->Cell($tamanho['width'] - 10, 4, $rodape, 0, 0, 'C', false, $urlConsulta);
             }
 
             $paginas = $pdf->setSourceFile(StreamReader::createByString($paginaAssinaturas));
             for ($i = 1; $i <= $paginas; $i++) {
-                $tpl = $pdf->importPage($i);
+                $tpl = $pdf->importPage($i, PageBoundaries::CROP_BOX, true, true);
                 $tamanho = $pdf->getTemplateSize($tpl);
                 $pdf->AddPage($tamanho['orientation'], [$tamanho['width'], $tamanho['height']]);
                 $pdf->useTemplate($tpl);
@@ -312,7 +316,7 @@ class Assinatura
                 . 'PDFs protegidos ou com compressão de PDF 1.5+ não são suportados: salve-o como PDF 1.4 e envie de novo.');
         }
 
-        $path = config('assinatura.pasta') . '/assinados/' . $arquivo->id . '-' . now()->format('YmdHisv') . '.pdf';
+        $path = config('assinatura.pasta') . '/assinados/' . $arquivo->id . '-' . now()->format('YmdHisv') . '-' . \Str::random(4) . '.pdf';
         static::disco()->put($path, $conteudo);
 
         return $path;

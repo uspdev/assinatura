@@ -27,8 +27,15 @@
     </table>
 
     <p style="margin-top: 20px">A autenticidade deste documento pode ser verificada em
-        <a href="{{ $urlConsulta }}">{{ route('assinatura.consulta') }}</a> com o código:</p>
+        <a href="{{ $urlConsulta }}">{{ $urlConsulta }}</a> com o código:</p>
     <p class="codigo">{{ $arquivo->codigo_validacao }}</p>
     <p>ou enviando este PDF em <a href="{{ route('assinatura.validar') }}">{{ route('assinatura.validar') }}</a>.</p>
+
+    @if ($arquivo->codigo_validacao_usp)
+        @php $urlValidadoc = \Uspdev\Assinatura\Service\ValidaDoc::urlPortal($arquivo->codigo_validacao_usp); @endphp
+        <p style="margin-top: 20px"><b>Validação na USP (ValidaDoc):</b> este documento é registrado no ValidaDoc
+            da Universidade de São Paulo. Para conferir, acesse
+            <a href="{{ $urlValidadoc }}">{{ $urlValidadoc }}</a> .</p>
+    @endif
 </body>
 </html>

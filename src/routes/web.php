@@ -21,6 +21,10 @@ Route::middleware('web')
             Route::post('geraAssinatura', [AssinaturaController::class, 'geraAssinaturas'])->name('geraassinaturas');
             Route::get('listar-docs-assinados', [AssinaturaController::class, 'listaArquivosAssinados'])->name('arquivo.ass.email');
             Route::post('cadastro', [ArquivoController::class, 'store'])->name('cadastro');
+
+            // Administração (gate admin): todos os documentos e o status de cada um
+            Route::get('documentos', [AssinaturaController::class, 'documentos'])->name('documentos');
+            Route::get('documentos/{arquivo}', [AssinaturaController::class, 'documento'])->name('documentos.show');
         });
 
         // Pendências por e-mail: logado vai para /pendentes; sem login, reenvia os links para o e-mail

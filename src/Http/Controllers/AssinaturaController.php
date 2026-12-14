@@ -132,6 +132,55 @@ class AssinaturaController extends Controller
         ]);
     }
 
+    /** Administração: todos os documentos enviados para assinatura (gate admin) */
+    public function documentos(Request $request)
+    {
+        abort_unless(ArquivoController::admin(), 403);
+
+        $arquivos = Arquivo::with('assinaturas')
+            ->when($request->filled('busca'), fn ($q) => $q->where(fn ($q) => $q
+                ->where('original_name', 'like', '%' . $request->busca . '%')
+                ->orWhere('codigo_validacao', strtoupper(trim($request->busca)))
+                ->orWhereHas('assinaturas', fn ($q) => $q->where('email', $request->busca)
+                    ->orWhere('nome', 'like', '%' . $request->busca . '%'))))
+            ->latest()
+            ->paginate(20)
+            ->withQueryString();
+
+        return view('assinatura::documentos', [
+            'arquivos' => $arquivos,
+            'busca' => $request->busca,
+            'validadoc' => ValidaDoc::habilitado(),
+        ]);
+    }
+
+    /**
+     * Administração: status de um documento (gate admin). Cada assinante fica em uma situação:
+     * assinado; vez (pode assinar agora); aguardando (há assinante anterior pendente).
+     */
+    public function documento(Arquivo $arquivo)
+    {
+        abort_unless(ArquivoController::admin(), 403);
+        $arquivo->load('assinaturas');
+
+        $situacoes = $arquivo->assinaturas->mapWithKeys(fn ($assinatura) => [$assinatura->id => match (true) {
+            (bool) $assinatura->data_assinatura => 'assinado',
+            $arquivo->assinaturas->where('ordem_assinatura', '<', $assinatura->ordem_assinatura)
+                ->whereNull('data_assinatura')->isEmpty() => 'vez',
+            default => 'aguardando',
+        }]);
+        $total = $situacoes->count();
+        $assinados = $situacoes->filter(fn ($s) => $s === 'assinado')->count();
+
+        return view('assinatura::documento', [
+            'arquivo' => $arquivo,
+            'situacoes' => $situacoes,
+            'total' => $total,
+            'assinados' => $assinados,
+            'percentual' => $total ? (int) round(100 * $assinados / $total) : 0,
+        ]);
+    }
+
     /** Download do documento depois que todos assinaram */
     public function obterArquivoAssinado(Request $request, int $idArquivo)
     {
