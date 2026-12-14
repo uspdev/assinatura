@@ -142,7 +142,7 @@ class AssinaturaController extends Controller
         return AssinaturaService::disco()->download($arquivo->path_ultima_versao, $arquivo->original_name);
     }
 
-    /** JSON com o link temporário (60 min) da versão mais recente e a situação do documento */
+    /** JSON com o link temporário (60 min) do documento e a situação dele */
     public function obterUrlArquivoAssinado(Request $request, int $idArquivo)
     {
         $arquivo = Arquivo::with('assinaturas')->findOrFail($idArquivo);
@@ -205,7 +205,7 @@ class AssinaturaController extends Controller
         return view('assinatura::validar', ['resultado' => null]);
     }
 
-    /** Confere um PDF: procura-o entre as versões assinadas e, se configurado, no ValidaDoc */
+    /** Confere um PDF: procura-o entre os PDFs assinados e no ValidaDoc */
     public function validaDocumento(Request $request)
     {
         $request->validate(['arquivo' => 'required|file|mimes:pdf|max:20480']);

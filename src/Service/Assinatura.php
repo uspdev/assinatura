@@ -111,60 +111,86 @@ class Assinatura
             throw new AssinaturaException('O documento só pode ser assinado depois da assinatura de ' . $anterior->nome . '.');
         }
 
-        DB::transaction(function () use ($assinatura) {
+        $arquivo = $assinatura->arquivo()->with('assinaturas')->first();
+        $ultima = $arquivo->assinaturas->every(fn ($a) => $a->data_assinatura || $a->id === $assinatura->id);
+
+        if (!$ultima) {
             $assinatura->data_assinatura = now();
             $assinatura->save();
 
-            $path = static::gerarArquivoAssinado($assinatura->arquivo()->first());
-            $assinatura->path_arquivo_assinado = $path;
-            $assinatura->hash = hash('sha256', static::disco()->get($path));
-            $assinatura->save();
-        });
-
-        $mensagem = 'Documento ' . $assinatura->arquivo->original_name . ' assinado por ' . $assinatura->nome . '.';
-
-        $arquivo = $assinatura->arquivo()->with('assinaturas')->first();
-        if ($arquivo->assinado && $assinatura->codpes && ValidaDoc::habilitado()) {
-            try {
-                static::registrarValidadoc($arquivo);
-                $mensagem .= ' Documento registrado no ValidaDoc da USP.';
-            } catch (AssinaturaException $e) {
-                Log::warning('uspdev/assinatura: ' . $e->getMessage(), ['arquivo_id' => $arquivo->id]);
-                $mensagem .= ' Não foi possível registrá-lo no ValidaDoc (' . $e->getMessage() . ').';
-            }
+            return 'Assinatura de ' . $assinatura->nome . ' registrada em ' . $arquivo->original_name . '. '
+                . 'O documento só fica assinado quando o último assinante assinar.';
         }
+
+        // Última assinatura: gera o PDF assinado e o registra no ValidaDoc.
+        // Tudo ou nada: se o ValidaDoc falhar, a assinatura é desfeita e pode ser feita de novo.
+        if (!$assinatura->codpes) {
+            throw new AssinaturaException('O último assinante precisa ter nº USP (codpes) para o registro no ValidaDoc.');
+        }
+
+        $path = null;
+        try {
+            DB::transaction(function () use ($assinatura, $arquivo, &$path) {
+                $assinatura->data_assinatura = now();
+                $assinatura->save();
+
+                $path = static::gerarArquivoAssinado($arquivo);
+                $assinatura->path_arquivo_assinado = $path;
+                $assinatura->hash = hash('sha256', static::disco()->get($path));
+                $assinatura->save();
+
+                if (ValidaDoc::habilitado()) {
+                    static::registrarValidadoc($arquivo, $path);
+                }
+            });
+        } catch (\Throwable $e) {
+            if ($path) {
+                static::disco()->delete($path);
+            }
+            $assinatura->refresh();
+            Log::warning('uspdev/assinatura: última assinatura desfeita: ' . $e->getMessage(), ['arquivo_id' => $arquivo->id]);
+            if ($e instanceof AssinaturaException) {
+                throw new AssinaturaException('Não foi possível concluir a assinatura: ' . rtrim($e->getMessage(), '.') . '. Tente de novo.');
+            }
+            throw $e;
+        }
+
+        $mensagem = 'Documento ' . $arquivo->original_name . ' assinado por ' . $assinatura->nome . '. Assinatura concluída';
+        $mensagem .= ValidaDoc::habilitado() ? ' e documento registrado no ValidaDoc da USP.' : '.';
 
         return $mensagem;
     }
 
-    /** Retorna verdadeiro se todos os assinantes já tiverem assinado o arquivo. */
+    /** Retorna verdadeiro se a assinatura foi concluída (o último assinante assinou). */
     public static function verificaAssinaturas(int $idArquivo): bool
     {
         return (bool) Arquivo::with('assinaturas')->find($idArquivo)?->assinado;
     }
 
-    /** Caminho (no disco da biblioteca) da versão mais recente do arquivo (assinada, se houver) */
+    /** Caminho (no disco da biblioteca) do PDF assinado, se concluído, ou do original */
     public static function ultimoDocumento(int $idArquivo): ?string
     {
         return Arquivo::with('assinaturas')->find($idArquivo)?->path_ultima_versao;
     }
 
-    /** Resposta de download da versão mais recente do arquivo */
+    /** Resposta de download do PDF assinado (404 enquanto a assinatura não foi concluída) */
     public static function obterArquivoAssinado(int $idArquivo)
     {
         $arquivo = Arquivo::with('assinaturas')->findOrFail($idArquivo);
+        abort_unless($arquivo->assinado, 404, 'O documento ainda não foi assinado por todos os assinantes.');
 
         return static::disco()->download($arquivo->path_ultima_versao, $arquivo->original_name);
     }
 
     /**
-     * URL temporária (link assinado) para ver a versão mais recente do arquivo:
-     * a final, se todos já assinaram, ou a última assinada (ou o original) se não.
-     * Retorna null se o arquivo não existir.
+     * URL temporária (link assinado) para ver o PDF assinado.
+     * Retorna null enquanto a assinatura não foi concluída (ou se o arquivo não existir).
      */
     public static function obterUrlArquivoAssinado(?int $idArquivo, int $minutos = 60): ?string
     {
-        return $idArquivo ? Arquivo::find($idArquivo)?->urlDownload($minutos) : null;
+        $arquivo = $idArquivo ? Arquivo::with('assinaturas')->find($idArquivo) : null;
+
+        return $arquivo?->assinado ? $arquivo->urlDownload($minutos) : null;
     }
 
     /**
@@ -213,33 +239,30 @@ class Assinatura
     }
 
     /**
-     * Registra a versão mais recente (totalmente assinada) no ValidaDoc da USP.
-     * Pode ser chamado de novo se o registro falhou na hora da assinatura.
+     * Registra o PDF assinado no ValidaDoc da USP, em nome de quem está logado
+     * (o último assinante). Chamado dentro da transação da última assinatura.
      *
      * @throws AssinaturaException
      */
-    public static function registrarValidadoc(Arquivo $arquivo): Arquivo
+    protected static function registrarValidadoc(Arquivo $arquivo, string $path): void
     {
-        if (!$arquivo->assinado) {
-            throw new AssinaturaException('O documento ainda não foi assinado por todos os assinantes.');
-        }
-
-        $path = $arquivo->path_ultima_versao;
         $resultado = ValidaDoc::registrar(static::disco()->get($path), $arquivo->original_name);
+
+        if (empty($resultado->codigoValidacao)) {
+            throw new AssinaturaException('O ValidaDoc não devolveu o código de validação.');
+        }
 
         $arquivo->checksum_doc_valido = $resultado->checksumDocumento ?? null;
         $arquivo->data_validacao = !empty($resultado->dataValidacao) ? \Carbon\Carbon::createFromFormat('d/m/Y', $resultado->dataValidacao) : now();
         $arquivo->codpes_validador = $resultado->codigoPessoaCadastro ?? null;
-        $arquivo->codigo_validacao_usp = $resultado->codigoValidacao ?? null;
+        $arquivo->codigo_validacao_usp = $resultado->codigoValidacao;
         $arquivo->path_arquivo_validado = $path;
         $arquivo->save();
-
-        return $arquivo;
     }
 
     /**
-     * Gera uma versão do PDF com rodapé de verificação em todas as páginas
-     * e uma página final com as assinaturas feitas até agora.
+     * Gera o PDF assinado: rodapé de verificação em todas as páginas
+     * e uma página final com as assinaturas.
      *
      * @return string caminho do novo arquivo no disco da biblioteca
      */

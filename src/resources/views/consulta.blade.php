@@ -21,7 +21,9 @@
                     (registrado em {{ $arquivo->data_validacao?->format('d/m/Y') }})</p>
             @endif
             @include('assinatura::partials.assinantes')
-            <a href="{{ $arquivo->urlDownload() }}" class="btn btn-secondary mt-3" target="_blank">Baixar versão mais recente</a>
+            @if ($arquivo->assinado)
+                <a href="{{ $arquivo->urlDownload() }}" class="btn btn-secondary mt-3" target="_blank">Baixar documento assinado</a>
+            @endif
         @endif
     </div>
 </div>

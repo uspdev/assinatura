@@ -5,8 +5,7 @@ Assinatura eletrônica de documentos PDF em aplicações Laravel da USP.
 - Assinantes **USP** (com nº USP) assinam logados com a Senha Única.
 - **O último assinante precisa ser sempre uma pessoa com nº USP** (veja [Regra do último assinante](#regra-do-último-assinante)).
 - Assinantes **externos** (sem nº USP) recebem por e-mail um link temporário e um código de validação.
-- Cada assinatura gera uma nova versão do PDF, com um rodapé de verificação em todas as páginas e uma página final que lista as assinaturas.
-- Quando todos assinam, o documento pode ser registrado no **ValidaDoc** da USP.
+- A assinatura só é **concluída quando o último assinante assina**. Nessa hora é gerado o PDF assinado (rodapé de verificação em todas as páginas e uma página final que lista as assinaturas), que é **sempre registrado no ValidaDoc** da USP. Antes disso o documento não aparece como assinado.
 - Páginas públicas permitem consultar um documento pelo código impresso nele e validar um PDF enviado.
 
 Requer Laravel 10, 11 ou 12 e PHP 8.1 ou superior.
@@ -36,7 +35,7 @@ ASSINATURA_PASTA=assinaturas    # pasta dentro do disco
 Com o disco `local` padrão do Laravel 11+, os arquivos ficam em:
 
 - `storage/app/private/assinaturas/originais/`: PDFs enviados para assinatura;
-- `storage/app/private/assinaturas/assinados/`: uma versão nova a cada assinatura.
+- `storage/app/private/assinaturas/assinados/`: o PDF assinado, gerado na última assinatura.
 
 Esses arquivos não ficam públicos. O download é feito por link temporário assinado. Inclua essa pasta no backup.
 
@@ -50,7 +49,7 @@ ASSINATURA_VALIDADOC_PASSWORD=senha
 ASSINATURA_NOME_SISTEMA="Nome do seu sistema"   # enviado ao ValidaDoc e usado no assunto do e-mail
 ```
 
-Sem usuário e senha, ou com `ASSINATURA_VALIDADOC_HABILITADO=false`, o ValidaDoc fica desligado. Os documentos continuam sendo assinados e verificados localmente.
+O registro no ValidaDoc é obrigatório: sem usuário e senha a última assinatura falha. `ASSINATURA_VALIDADOC_HABILITADO=false` desliga o ValidaDoc e serve só para testes automatizados (no `phpunit.xml`).
 
 Regras do ValidaDoc:
 
@@ -62,11 +61,7 @@ Regras do ValidaDoc:
   \Uspdev\Assinatura\Service\ValidaDoc::tokenUsando(fn () => session('meu_wsuserid'));
   ```
 
-- Se o registro falhar (serviço fora do ar, credencial errada), a assinatura continua valendo e o erro vai para o log e para a mensagem mostrada a quem assinou. Para tentar de novo:
-
-  ```php
-  Assinatura::registrarValidadoc(Arquivo::find($id));
-  ```
+- A última assinatura e o registro no ValidaDoc são uma coisa só: se o registro falhar (serviço fora do ar, credencial errada, sessão sem `wsuserid`), a última assinatura é desfeita, o PDF gerado é apagado, o erro vai para o log e a pessoa vê a mensagem e pode assinar de novo. Assim, nenhum documento fica "assinado" sem estar no ValidaDoc.
 
 ### 3. E-mail
 
@@ -118,7 +113,7 @@ $idArquivo = Assinatura::create(
 );
 ```
 
-A biblioteca copia o PDF para a pasta configurada e grava o checksum (SHA-256). Cada assinante recebe um código de validação próprio e um e-mail.
+A biblioteca copia o PDF para a pasta configurada e grava o checksum (SHA-256). Cada assinante recebe um e-mail. Só os externos (sem nº USP) recebem um código de validação próprio, que usam para assinar; quem é da USP assina logado com a Senha Única e não tem código (`codigo_validacao` fica nulo em `assinatura_assinaturas`).
 
 Assinantes com a mesma `ordem_assinatura` podem assinar em qualquer ordem. Um assinante só assina depois de todos os que têm ordem menor.
 
@@ -170,20 +165,19 @@ Em caso de erro, os dois lançam `Uspdev\Assinatura\Exceptions\AssinaturaExcepti
 ```php
 use Uspdev\Assinatura\Models\Arquivo;
 
-Assinatura::verificaAssinaturas($idArquivo);   // true se todos já assinaram
-Assinatura::ultimoDocumento($idArquivo);       // caminho, no disco, da versão mais recente
-Assinatura::obterArquivoAssinado($idArquivo);  // resposta de download da versão mais recente
-Assinatura::obterUrlArquivoAssinado($idArquivo); // link temporário (60 min) da versão mais recente; null se não existir
+Assinatura::verificaAssinaturas($idArquivo);   // true se a assinatura foi concluída (o último assinou)
+Assinatura::ultimoDocumento($idArquivo);       // caminho, no disco, do PDF assinado (ou do original, se não concluído)
+Assinatura::obterArquivoAssinado($idArquivo);  // resposta de download do PDF assinado; 404 se não concluído
+Assinatura::obterUrlArquivoAssinado($idArquivo); // link temporário (60 min) do PDF assinado; null se não concluído
 
 $arquivo = Arquivo::with('assinaturas')->find($idArquivo);
-$arquivo->assinado;            // bool
-$arquivo->urlDownload();       // link temporário (60 min) para a versão mais recente
+$arquivo->assinado;            // bool: assinatura concluída
+$arquivo->urlDownload();       // link temporário (60 min): o PDF assinado, se concluído, ou o original
 $arquivo->codigo_validacao;    // código impresso no PDF, para a consulta pública
-$arquivo->codigo_validacao_usp;// código do ValidaDoc, se registrado
+$arquivo->codigo_validacao_usp;// código do ValidaDoc
 
 Assinatura::reenvioEmail($idArquivo, $email);  // reenvia o e-mail a um assinante
 Assinatura::enviarLinksPendentes($email);      // reenvia os links de tudo o que o e-mail tem para assinar
-Assinatura::registrarValidadoc($arquivo);      // (re)tenta o registro no ValidaDoc
 ```
 
 Exemplo em uma view, mostrando o documento e a situação:
@@ -191,8 +185,8 @@ Exemplo em uma view, mostrando o documento e a situação:
 ```blade
 @php use Uspdev\Assinatura\Service\Assinatura; @endphp
 
-<a href="{{ Assinatura::obterUrlArquivoAssinado($idArquivo) }}" target="_blank">Ver documento</a>
-@if (Assinatura::verificaAssinaturas($idArquivo))
+@if ($url = Assinatura::obterUrlArquivoAssinado($idArquivo))
+    <a href="{{ $url }}" target="_blank">Documento assinado</a>
     <a href="{{ route('assinatura.validar') }}">Validar documento</a>
 @else
     AGUARDANDO ASSINATURA
@@ -213,9 +207,9 @@ Todas ficam no prefixo `/assinatura` (`prefixo_rotas` no config), usam o middlew
 | Método e rota | Nome | O que faz | Acesso |
 |---|---|---|---|
 | `GET /assinatura/arquivo/{arquivo}` | `assinatura.arquivo.original` | Baixa o PDF original, antes das assinaturas | assinante, admin ou link assinado |
-| `GET /assinatura/view/{arquivo}` | `assinatura.view` | Mostra no navegador a versão mais recente (assinada, se houver) | assinante, admin ou link assinado |
+| `GET /assinatura/view/{arquivo}` | `assinatura.view` | Mostra no navegador o PDF assinado, se concluído, ou o original | assinante, admin ou link assinado |
 | `GET /assinatura/doc_assinado/{idArquivo}` | `assinatura.arquivo.assinado` | Baixa o documento final; 404 enquanto falta alguém assinar | assinante, admin ou link assinado |
-| `GET /assinatura/url/{idArquivo}` | `assinatura.url.assinado` | JSON com `assinado`, `url` (link de 60 min da versão mais recente), `url_assinado` (link do final, quando completo), `codigo_validacao` e `codigo_validacao_usp` | assinante, admin ou link assinado |
+| `GET /assinatura/url/{idArquivo}` | `assinatura.url.assinado` | JSON com `assinado`, `url` (link de 60 min do PDF assinado, se concluído, ou do original), `url_assinado` (link do PDF assinado; null se não concluído), `codigo_validacao` e `codigo_validacao_usp` | assinante, admin ou link assinado |
 | `POST /assinatura/cadastro` | `assinatura.cadastro` | Envia um PDF para assinatura. Campos: `arquivo` e `assinantes[i][nome\|email\|codpes\|ordem_assinatura]`. Sem `ordem_assinatura`, vale a posição na lista. Responde com redirect ou, se `Accept: application/json`, com `{"arquivo_id": ...}` | admin |
 
 #### Assinar
@@ -235,9 +229,9 @@ Todas ficam no prefixo `/assinatura` (`prefixo_rotas` no config), usam o middlew
 | `GET /assinatura/listar-docs-assinados` | `assinatura.arquivo.ass.email` | Lista os documentos assinados, com assinantes, situação, código e links. Cada pessoa vê os documentos em que ela assinou; o admin vê todos e pode filtrar por `?email=` | logado |
 | `GET /assinatura/pendente/{email?}` | `assinatura.pendente` | Logado: redireciona para `/assinatura/pendentes`. Sem login: reenvia ao e-mail informado os links de tudo o que ele tem para assinar, sem revelar se há algum | público (10/min) |
 | `GET /assinatura/reenviarEmail/{arquivo}/{email}` | `assinatura.reenviar.email` | Reenvia o e-mail de assinatura a um assinante pendente. Responde com um texto; o e-mail só vai para o endereço cadastrado | público (5/min) |
-| `GET /assinatura/consulta?codigo=...` | `assinatura.consulta` | Consulta pelo código impresso no PDF: situação, assinantes, ValidaDoc e download da versão mais recente | público |
+| `GET /assinatura/consulta?codigo=...` | `assinatura.consulta` | Consulta pelo código impresso no PDF: situação, assinantes, ValidaDoc e download (do PDF assinado, se concluído) | público |
 | `GET /assinatura/validar` | `assinatura.validar` | Formulário para validar um PDF | público |
-| `POST /assinatura/validar` | `assinatura.validar.enviar` | Compara o PDF enviado (SHA-256) com as versões assinadas e, se configurado, consulta o ValidaDoc | público (10/min) |
+| `POST /assinatura/validar` | `assinatura.validar.enviar` | Compara o PDF enviado (SHA-256) com os PDFs assinados e consulta o ValidaDoc | público (10/min) |
 
 Exemplos de uso na aplicação:
 

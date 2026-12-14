@@ -20,7 +20,7 @@ class ArquivoController extends Controller
         return AssinaturaService::disco()->download($arquivo->path_arquivo, $arquivo->original_name);
     }
 
-    /** Mostra no navegador a versão mais recente (assinada, se houver) */
+    /** Mostra no navegador o PDF assinado, se concluído, ou o original */
     public function view(Request $request, Arquivo $arquivo)
     {
         static::autorizar($request, $arquivo);

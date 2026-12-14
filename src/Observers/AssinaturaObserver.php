@@ -9,10 +9,13 @@ use Uspdev\Assinatura\Service\Assinatura as AssinaturaService;
 
 class AssinaturaObserver
 {
-    /** Código secreto do assinante (externos o usam para assinar) */
+    /**
+     * Código secreto que o assinante externo (sem nº USP) usa para assinar.
+     * Quem é da USP assina logado com a Senha Única e não tem código.
+     */
     public function creating(Assinatura $assinatura)
     {
-        if (empty($assinatura->codigo_validacao)) {
+        if (empty($assinatura->codpes) && empty($assinatura->codigo_validacao)) {
             $assinatura->codigo_validacao = AssinaturaService::geraCodigo();
         }
     }

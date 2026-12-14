@@ -36,10 +36,8 @@
                         </td>
                         <td>@include('assinatura::partials.assinantes')</td>
                         <td>
-                            @if ($arquivo->codigo_validacao_usp)
-                                registrado no ValidaDoc
-                            @elseif ($arquivo->assinado)
-                                assinado por todos
+                            @if ($arquivo->assinado)
+                                assinado{{ $arquivo->codigo_validacao_usp ? ' e registrado no ValidaDoc' : '' }}
                             @else
                                 aguardando assinaturas
                             @endif

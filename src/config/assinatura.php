@@ -35,9 +35,10 @@ return [
     'validade_link_dias' => env('ASSINATURA_VALIDADE_LINK_DIAS', 30),
 
     /*
-    | ValidaDoc: registra o documento totalmente assinado no serviço da USP
-    | (https://uspdigital.usp.br/wsusp/validadoc). Sem usuário e senha
-    | o ValidaDoc fica desligado e os documentos são assinados só localmente.
+    | ValidaDoc: quando o último assinante assina, o PDF assinado é sempre
+    | registrado no serviço da USP (https://uspdigital.usp.br/wsusp/validadoc).
+    | Se o registro falhar, a última assinatura é desfeita. Usuário e senha são
+    | obrigatórios; "habilitado" = false só para testes automatizados.
     */
     'validadoc' => [
         'habilitado' => env('ASSINATURA_VALIDADOC_HABILITADO', true),

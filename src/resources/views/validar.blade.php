@@ -16,8 +16,8 @@
         @if ($resultado)
             @if ($assinatura)
                 <div class="alert alert-success">
-                    Documento autêntico: é a versão de <b>{{ $assinatura->arquivo->original_name }}</b>
-                    gerada na assinatura de {{ $assinatura->nome }} em {{ $assinatura->data_assinatura->format('d/m/Y H:i') }}.
+                    Documento autêntico: é <b>{{ $assinatura->arquivo->original_name }}</b>, com a assinatura
+                    concluída por {{ $assinatura->nome }} em {{ $assinatura->data_assinatura->format('d/m/Y H:i') }}.
                 </div>
                 @include('assinatura::partials.assinantes', ['arquivo' => $assinatura->arquivo])
             @else

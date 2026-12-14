@@ -22,11 +22,13 @@ class ValidaDoc
         static::$tokenResolver = $resolver;
     }
 
+    /**
+     * O registro no ValidaDoc é obrigatório na última assinatura. Só pode ser
+     * desligado com ASSINATURA_VALIDADOC_HABILITADO=false (testes automatizados).
+     */
     public static function habilitado(): bool
     {
-        return (bool) config('assinatura.validadoc.habilitado')
-            && config('assinatura.validadoc.username')
-            && config('assinatura.validadoc.password');
+        return (bool) config('assinatura.validadoc.habilitado');
     }
 
     /**
@@ -40,12 +42,15 @@ class ValidaDoc
             : session(config('assinatura.validadoc.chave_sessao_token'));
 
         $request = static::cliente();
-        if ($token) {
-            $request = $request->withToken($token);
+        if (!$token) {
+            throw new AssinaturaException('a sessão não tem o wsuserid da Senha Única (chave "'
+                . config('assinatura.validadoc.chave_sessao_token') . '"). Saia e entre de novo com a Senha Única.');
         }
 
-        $resposta = $request->attach('documentopdf', $conteudoPdf, $nomeArquivo, ['Content-Type' => 'application/pdf'])
-            ->post(static::url('/'), ['nomesistemaorigem' => config('assinatura.nome_sistema')]);
+        // o wsuserid da pessoa logada identifica quem registra o documento
+        $resposta = $request->withToken($token)
+            ->attach('documentopdf', $conteudoPdf, $nomeArquivo, ['Content-Type' => 'application/pdf'])
+            ->post(static::url(''), ['nomesistemaorigem' => config('assinatura.nome_sistema')]);
 
         return static::resultado($resposta);
     }
@@ -71,7 +76,7 @@ class ValidaDoc
 
     protected static function cliente()
     {
-        if (!static::habilitado()) {
+        if (!config('assinatura.validadoc.username') || !config('assinatura.validadoc.password')) {
             throw new AssinaturaException('ValidaDoc não configurado (ASSINATURA_VALIDADOC_USERNAME/PASSWORD).');
         }
 
