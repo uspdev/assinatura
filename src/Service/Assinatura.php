@@ -157,6 +157,34 @@ class Assinatura
         return static::disco()->download($arquivo->path_ultima_versao, $arquivo->original_name);
     }
 
+    /**
+     * URL temporária (link assinado) para ver a versão mais recente do arquivo:
+     * a final, se todos já assinaram, ou a última assinada (ou o original) se não.
+     * Retorna null se o arquivo não existir.
+     */
+    public static function obterUrlArquivoAssinado(?int $idArquivo, int $minutos = 60): ?string
+    {
+        return $idArquivo ? Arquivo::find($idArquivo)?->urlDownload($minutos) : null;
+    }
+
+    /**
+     * Assina o arquivo em nome do assinante com esse e-mail (forma usada nos sistemas
+     * que chamam a biblioteca direto). Retorna a mensagem de sucesso ou de erro.
+     */
+    public static function geraAssinatura(int $idArquivo, string $email, ?string $codigo_validacao = null): string
+    {
+        $assinatura = AssinaturaModel::where('arquivo_id', $idArquivo)->where('email', $email)->first();
+        if (!$assinatura) {
+            return 'E-mail ' . $email . ' não encontrado como assinante deste arquivo';
+        }
+
+        try {
+            return static::assinar($assinatura, $codigo_validacao);
+        } catch (AssinaturaException $e) {
+            return $e->getMessage();
+        }
+    }
+
     /** Reenvia o e-mail de assinatura ao assinante */
     public static function reenvioEmail(int $idArquivo, string $email): string
     {

@@ -158,6 +158,9 @@ A assinatura também pode ser feita pela aplicação:
 ```php
 Assinatura::assinar($assinaturaModel);            // USP: usa o usuário logado
 Assinatura::assinar($assinaturaModel, $codigo);   // externo
+
+// pelo id do arquivo e e-mail do assinante; retorna a mensagem de sucesso ou de erro (não lança exceção)
+Assinatura::geraAssinatura($idArquivo, $email, $codigo = null);
 ```
 
 Em caso de erro, os dois lançam `Uspdev\Assinatura\Exceptions\AssinaturaException`, com uma mensagem que pode ser mostrada ao usuário.
@@ -170,6 +173,7 @@ use Uspdev\Assinatura\Models\Arquivo;
 Assinatura::verificaAssinaturas($idArquivo);   // true se todos já assinaram
 Assinatura::ultimoDocumento($idArquivo);       // caminho, no disco, da versão mais recente
 Assinatura::obterArquivoAssinado($idArquivo);  // resposta de download da versão mais recente
+Assinatura::obterUrlArquivoAssinado($idArquivo); // link temporário (60 min) da versão mais recente; null se não existir
 
 $arquivo = Arquivo::with('assinaturas')->find($idArquivo);
 $arquivo->assinado;            // bool
@@ -180,6 +184,19 @@ $arquivo->codigo_validacao_usp;// código do ValidaDoc, se registrado
 Assinatura::reenvioEmail($idArquivo, $email);  // reenvia o e-mail a um assinante
 Assinatura::enviarLinksPendentes($email);      // reenvia os links de tudo o que o e-mail tem para assinar
 Assinatura::registrarValidadoc($arquivo);      // (re)tenta o registro no ValidaDoc
+```
+
+Exemplo em uma view, mostrando o documento e a situação:
+
+```blade
+@php use Uspdev\Assinatura\Service\Assinatura; @endphp
+
+<a href="{{ Assinatura::obterUrlArquivoAssinado($idArquivo) }}" target="_blank">Ver documento</a>
+@if (Assinatura::verificaAssinaturas($idArquivo))
+    <a href="{{ route('assinatura.validar') }}">Validar documento</a>
+@else
+    AGUARDANDO ASSINATURA
+@endif
 ```
 
 ### Rotas oferecidas pela biblioteca
